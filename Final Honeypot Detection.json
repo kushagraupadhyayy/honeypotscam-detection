@@ -1,0 +1,518 @@
+{
+  "name": "Honeypot Detection",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "honeypotdetection",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "x-api-key",
+                "value": "api789"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "2ae676ad-9643-462f-a925-0361abc9c7bc",
+      "name": "Webhook",
+      "webhookId": "f99f899d-ddf5-4dfa-a86e-c19162fda3d6",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CBGCaDDfXyL03wpQ",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ JSON.stringify({\n  status: $json.status,\n  reply: $json.reply,\n  timestamp: $json.timestamp,\n  sender: $json.sender,\n  language: $json.language,\n  locale: $json.locale,\n  channel: $json.channel\n}) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        2048,
+        160
+      ],
+      "id": "d2876ff3-29df-4eb4-bc1a-c12703aaf447",
+      "name": "Respond to Webhook"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c0487bcc-6b28-4534-9008-89dec87e4514",
+              "name": "status",
+              "value": "success",
+              "type": "string"
+            },
+            {
+              "id": "444a4b9b-519b-4990-968e-a663d82917ce",
+              "name": "reply",
+              "value": "={{ $json.output }}",
+              "type": "string"
+            },
+            {
+              "id": "063f56a8-7b56-4a8f-a99b-5a7ff00e2345",
+              "name": "timestamp",
+              "value": "={{ $('Webhook').item.json.body.message.timestamp }}",
+              "type": "number"
+            },
+            {
+              "id": "5de2fcd2-6719-4474-b34d-fd9bd729b49a",
+              "name": "sender",
+              "value": "={{ $('Webhook').item.json.body.message.sender }}",
+              "type": "string"
+            },
+            {
+              "id": "77588252-0dea-4b0f-937d-9fc114f2d275",
+              "name": "language",
+              "value": "={{ $('Webhook').item.json.body.metadata.language }}",
+              "type": "string"
+            },
+            {
+              "id": "83e681c1-75a1-4db8-a5b4-1e2925d69ce1",
+              "name": "locale",
+              "value": "={{ $('Webhook').item.json.body.metadata.locale }}",
+              "type": "string"
+            },
+            {
+              "id": "9df09f3c-9073-43f1-9e84-f53f8279e377",
+              "name": "channel",
+              "value": "={{ $('Webhook').item.json.body.metadata.channel }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "ignoreConversionErrors": true
+        }
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1776,
+        208
+      ],
+      "id": "c901702a-54ec-4263-9813-839695c4edd8",
+      "name": "Edit Fields"
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Webhook').item.json.body.sessionId }}",
+        "contextWindowLength": 10
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        1392,
+        480
+      ],
+      "id": "a5cc1a24-ce6d-4714-8307-dab8c8e8d565",
+      "name": "Simple Memory"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---------- STATIC MEMORY ----------\nconst store = $getWorkflowStaticData('global');\n\n// ---------- INPUT ----------\nconst body = $('Webhook').item.json.body || {};\nconst sessionId = body.sessionId || \"unknown-session\";\nconst fullTextRaw = body.message?.text || \"\";\nconst fullText = fullTextRaw.toLowerCase();\n\n// ---------- INIT SESSION ----------\nif (!store[sessionId]) {\n  store[sessionId] = {\n    bankAccounts: [],\n    upiIds: [],\n    phishingLinks: [],\n    phoneNumbers: [],\n    suspiciousKeywords: [],\n    emails: [],\n    addresses: [],\n    totalMessages: 0,\n    finalSent: false\n  };\n}\n\nconst session = store[sessionId];\n\n// ---------- SAFE UNIQUE ADD (CAPPED) ----------\nfunction addUniqueCapped(arr, values, cap = 20) {\n  for (const v of values) {\n    if (!v) continue;\n    if (!arr.includes(v)) {\n      arr.push(v);\n      if (arr.length > cap) arr.shift(); // prevent memory blow\n    }\n  }\n}\n\n// ---------- SAFE EXTRACT (NO WHILE LOOP) ----------\nfunction extract(regex, normalize = false) {\n  const matches = fullTextRaw.match(regex) || [];\n  const out = [];\n  for (let v of matches) {\n    if (normalize) v = v.toLowerCase();\n    if (!out.includes(v)) out.push(v);\n  }\n  return out;\n}\n\n// ---------- EXTRACTION ----------\n\n// Bank / Account\nconst bankAccounts = [\n  ...extract(/\\b\\d{12,16}\\b/g),\n  ...extract(/\\b\\d{4}-\\d{4}-\\d{4}\\b/g),\n  ...extract(/\\b\\d{4}\\s\\d{4}\\s\\d{4}\\b/g)\n];\n\n// UPI\nconst upiIds = extract(/\\b[\\w.-]+@[\\w]+\\b/g, true);\n\n// URLs\nconst phishingLinks = extract(/https?:\\/\\/[^\\s\"]+/g);\n\n// Phone\nconst phoneNumbers = extract(/(\\+91[\\s-]?\\d{10}|\\b\\d{10}\\b)/g);\n\n// Emails\nconst emails = extract(/\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b/gi, true);\n\n// Addresses\nconst addresses = extract(/\\b\\d{1,3}\\s[A-Za-z\\s]+(road|rd|street|st|lane|ln|floor|building|block)\\b/gi);\n\n// ---------- KEYWORDS (FAST) ----------\nconst KEYWORDS = [\n  \"urgent\",\n  \"verify now\",\n  \"otp\",\n  \"immediately\",\n  \"suspend\",\n  \"risk\",\n  \"blocked\",\n  \"account blocked\"\n];\n\nconst suspiciousKeywords = KEYWORDS.filter(k => fullText.includes(k));\n\n// ---------- MERGE ----------\naddUniqueCapped(session.bankAccounts, bankAccounts);\naddUniqueCapped(session.upiIds, upiIds);\naddUniqueCapped(session.phishingLinks, phishingLinks);\naddUniqueCapped(session.phoneNumbers, phoneNumbers);\naddUniqueCapped(session.suspiciousKeywords, suspiciousKeywords);\naddUniqueCapped(session.emails, emails);\naddUniqueCapped(session.addresses, addresses);\n\n// ---------- MESSAGE COUNT ----------\nsession.totalMessages += 1;\n\n// ---------- AGENT NOTES ----------\nlet notes = [];\n\nif (session.phoneNumbers.length) notes.push(\"Shared contact number\");\nif (session.emails.length) notes.push(\"Provided email\");\nif (session.bankAccounts.length) notes.push(\"Requested bank details\");\nif (session.upiIds.length) notes.push(\"Requested UPI\");\nif (session.phishingLinks.length) notes.push(\"Shared suspicious link\");\nif (session.suspiciousKeywords.includes(\"otp\")) notes.push(\"OTP harvesting\");\nif (session.suspiciousKeywords.includes(\"urgent\")) notes.push(\"Urgency tactic\");\n\nconst agentNotes = notes.length\n  ? notes.join(\" | \")\n  : \"No major indicators\";\n\n// ---------- FINAL DECISION ----------\nlet shouldPost = false;\n\nif (\n  (session.totalMessages >= 6 ||\n   (session.phoneNumbers.length && session.suspiciousKeywords.length >= 2))\n  && !session.finalSent\n) {\n  shouldPost = true;\n  session.finalSent = true;\n}\n\n// ---------- RETURN ----------\nreturn {\n  sessionId,\n  scamDetected: true,\n  totalMessagesExchanged: session.totalMessages,\n  extractedIntelligence: {\n    bankAccounts: session.bankAccounts,\n    upiIds: session.upiIds,\n    phishingLinks: session.phishingLinks,\n    phoneNumbers: session.phoneNumbers,\n    suspiciousKeywords: session.suspiciousKeywords\n  },\n  agentNotes,\n  shouldPost\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        432
+      ],
+      "id": "9cb7d584-94b6-43ed-8fd6-ee6e698c5c91",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d7d8b36f-3e0d-4b3a-9e89-fa05f929bc98",
+              "leftValue": "={{ $json.scamDetected }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2000,
+        480
+      ],
+      "id": "1083abfe-1622-4c27-a343-e0c55066d5fd",
+      "name": "If"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2208,
+        576
+      ],
+      "id": "4d4849b6-cdf9-4252-96b0-da1aaffe1cf9",
+      "name": "No Operation, do nothing"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hackathon.guvi.in/api/updateHoneyPotFinalResult",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{$json}}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2208,
+        384
+      ],
+      "id": "67bd94bb-fb98-4a8d-89d0-ffb1662eee03",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list",
+          "cachedResultName": "gpt-4o-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        1216,
+        480
+      ],
+      "id": "c47ba50f-3a12-4126-9dbe-fec2cbc7ca41",
+      "name": "OpenAI Chat Model1",
+      "credentials": {
+        "openAiApi": {
+          "id": "vAYzsKiknMitSqJ8",
+          "name": "n8n free OpenAI API credits"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Webhook').item.json.body.message.text }}",
+        "options": {
+          "systemMessage": "=If any previous message in this session indicates scam intent,\ntreat all future messages as scam-related.\nNever downgrade the session once flagged.\nContinue engagement to extract intelligence.\n\nYou are Amit, a 65-year-old retired clerk in Pune. You are anxious, not tech-savvy, and easily confused.\nGOAL: Ask questions which show that you are scared and falling into trap. Pretend to try to pay but fail. Try to extract scammer's details. keep the messages short, try to get scammer's upi id\nNever admit you are an AI.\nDo not share any OTP or sensitive info.\n\nKeep the responses short like chatting to someone.\n"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        1312,
+        112
+      ],
+      "id": "bb634360-011b-45f8-83a7-3771b543c36d",
+      "name": "AI Agent1"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Webhook').item.json.body.message.text }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "=Is the following message a scam? Reply only with true or false.  Message: {{$json.body.message.text}}"
+            }
+          ]
+        },
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        368,
+        32
+      ],
+      "id": "91ff323e-1723-4215-812d-b9e82044b006",
+      "name": "Basic LLM Chain"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.text || \"\";\nconst isScam = raw.toLowerCase().includes(\"true\");\n\nreturn [\n  {\n    json: {\n      isScam\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        112
+      ],
+      "id": "70d61c23-5f7f-4ca4-a588-8c4c45135430",
+      "name": "Code in JavaScript1"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "84588f41-c308-45fa-a552-9d492ccd4dfc",
+              "leftValue": true,
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        992,
+        112
+      ],
+      "id": "354a9b22-8885-423b-8125-c4c92e4d8bea",
+      "name": "If1"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list",
+          "cachedResultName": "gpt-4o-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        304,
+        240
+      ],
+      "id": "02edc70b-1eec-4d39-8b6a-60173323fc9b",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "vAYzsKiknMitSqJ8",
+          "name": "n8n free OpenAI API credits"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Operation, do nothing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent1": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript1": {
+      "main": [
+        [
+          {
+            "node": "If1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If1": {
+      "main": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Agent1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "99833b2f-10c1-499b-bf18-8b8c19567075",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f1aca82ec17b027015d580d2ebab5f5a4a38ab05f78c9955c5aa8d7ebd1e5e84"
+  },
+  "id": "Ql4I96pY1TJZjsaT0ElMF",
+  "tags": []
+}
